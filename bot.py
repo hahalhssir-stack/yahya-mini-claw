@@ -88,6 +88,13 @@ def read_page(url):
 def search_web(query, n=5):
     """Free web search via DuckDuckGo HTML (no API key). Returns list of (title, url, snippet)."""
     q = urllib.parse.quote(query)
+    try:
+        _, body = fetch_url(f'https://www.bing.com/search?format=rss&q={q}')
+        items = re.findall(r'<item><title>(.*?)</title><link>(.*?)</link><description>(.*?)</description>', body, re.S)
+        if items:
+            return [(html.unescape(re.sub('<[^>]+>','',t)).strip(), html.unescape(u).strip(), html.unescape(re.sub('<[^>]+>','',d)).strip()) for t,u,d in items[:n]]
+    except Exception:
+        pass
     for endpoint in (f'https://html.duckduckgo.com/html/?q={q}', f'https://lite.duckduckgo.com/lite/?q={q}'):
         try:
             _, body = fetch_url(endpoint)

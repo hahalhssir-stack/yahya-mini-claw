@@ -291,19 +291,54 @@ def _find(page, target):
         return loc
     return None
 
+_ELEMENTS_JS = r"""() => {
+  const els = [...document.querySelectorAll('a,button,input,textarea,select,[role=button],[onclick]')];
+  const out = [];
+  for (const el of els) {
+    const r = el.getBoundingClientRect(), st = getComputedStyle(el);
+    if (r.width < 2 || r.height < 2 || st.visibility === 'hidden' || st.display === 'none') continue;
+    const text = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || el.title || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    const idx = out.length;
+    el.setAttribute('data-yahya-idx', idx);
+    out.push({i: idx, tag: el.tagName.toLowerCase(), type: el.getAttribute('type') || '',
+              text: text, href: el.href || ''});
+    if (out.length >= 60) break;
+  }
+  return out;
+}"""
+
+def _elements(page):
+    """Fast DOM read: clickable elements with index+text, no screenshot needed to decide.
+    Tags each element data-yahya-idx so /click <index> hits exactly that element."""
+    try:
+        return page.evaluate(_ELEMENTS_JS)
+    except Exception:
+        return []
+
+def _elements_text(page):
+    els = _elements(page)
+    if not els:
+        return '⚡ العناصر القابلة للضغط: حتى واحد ما بان في DOM'
+    lines = []
+    for e in els:
+        label = e['text'] or '(بلا نص)'
+        kind = e['tag'] + ('/' + e['type'] if e['type'] else '')
+        lines.append(f"[{e['i']}] {kind} {label}")
+    return '⚡ عناصر الصفحة (اضغط بالرقم: /click 3):\n' + '\n'.join(lines)
+
 def browser_command(chat_id, text):
     """Returns (reply_text, photo_bytes_or_None) or None if not a browser command."""
     t = text.strip()
     low = t.lower()
     aliases = {'افتح ': '/open ', 'اضغط ': '/click ', 'اكتب ': '/type ', 'أكد': '/confirm',
                'تأكيد': '/confirm', 'إلغاء': '/cancel', 'سكرين': '/shot', 'صوّر': '/shot', 'سكر': '/close',
-               'المتصفح': '/browser', 'حالة المتصفح': '/browser'}
+               'المتصفح': '/browser', 'حالة المتصفح': '/browser', 'العناصر': '/elements', 'عناصر': '/elements'}
     for a, c in aliases.items():
         if t == a.strip() or t.startswith(a):
             t = c + t[len(a):] if t.startswith(a) else c
             low = t.lower()
             break
-    if not low.startswith(('/open', '/click', '/type', '/submit', '/confirm', '/cancel', '/shot', '/text', '/close', '/browser')):
+    if not low.startswith(('/open', '/click', '/type', '/submit', '/confirm', '/cancel', '/shot', '/text', '/close', '/browser', '/elements')):
         return None
     if low.startswith('/browser'):
         if not _browser_available():
@@ -335,7 +370,9 @@ def browser_command(chat_id, text):
             _check_public(p.hostname)
             page.goto(url, wait_until='domcontentloaded', timeout=30000)
             page.wait_for_timeout(800)
-            return _with_proof(page, 'فتحت الصفحة ✅\n' + _page_summary(page)[:700])
+            return _with_proof(page, 'فتحت الصفحة ✅\n' + _page_summary(page)[:500] + '\n' + _elements_text(page)[:1800])
+        if low.startswith('/elements'):
+            return _with_proof(page, _elements_text(page)[:3200])
         if low.startswith('/text'):
             return _with_proof(page, _page_summary(page)[:3200])
         if low.startswith('/shot'):
@@ -353,19 +390,31 @@ def browser_command(chat_id, text):
                 return _with_proof(page, 'ما لقيتش العنصر باش نكمل، شوف الصفحة في السكرين شوت')
             loc.click()
             page.wait_for_timeout(1200)
-            return _with_proof(page, 'تم ✅\n' + _page_summary(page)[:700])
+            return _with_proof(page, 'تم ✅\n' + _elements_text(page)[:1800])
         if low.startswith('/click'):
             if not arg:
-                return ('عطيني نص الزر/الرابط: /click تسجيل', None)
+                return ('عطيني رقم العنصر ولا نص الزر: /click 3 ولا /click تسجيل', None)
+            if arg.isdigit():  # fast path: click by DOM element index, no screenshot reading
+                els = _elements(page)
+                idx = int(arg)
+                el = next((e for e in els if e['i'] == idx), None)
+                if el is None:
+                    return _with_proof(page, f'ما كاينش عنصر برقم {idx}، هاهي العناصر:\n' + _elements_text(page)[:1800])
+                if any(w in el['text'].lower() for w in IRREVERSIBLE):
+                    s['pending'] = ('click', el['text'])
+                    return _with_proof(page, f"هاد الضغطة يمكن تكون ما كترجعش: «{el['text']}». صيفط /confirm باش نكمل ولا /cancel")
+                page.locator(f'[data-yahya-idx="{idx}"]').first.click()
+                page.wait_for_timeout(1200)
+                return _with_proof(page, f"ضغطت على [{idx}] {el['text']} ✅\n" + _elements_text(page)[:1800])
             if any(w in arg.lower() for w in IRREVERSIBLE):
                 s['pending'] = ('click', arg)
                 return _with_proof(page, f'هاد الضغطة يمكن تكون ما كترجعش: «{arg}». صيفط /confirm باش نكمل ولا /cancel')
             loc = _find(page, arg)
             if loc is None:
-                return _with_proof(page, f'ما لقيتش «{arg}» في الصفحة، شوف شنو باين في السكرين شوت')
+                return _with_proof(page, f'ما لقيتش «{arg}» في الصفحة، هاهي العناصر:\n' + _elements_text(page)[:1800])
             loc.click()
             page.wait_for_timeout(1200)
-            return _with_proof(page, 'ضغطت ✅\n' + _page_summary(page)[:700])
+            return _with_proof(page, 'ضغطت ✅\n' + _elements_text(page)[:1800])
         if low.startswith('/type'):
             # /type selector | text   OR   /type text (first visible input)
             if '|' in arg:
@@ -544,7 +593,8 @@ def handle(text, chat_id=0, user_id=None):
     if text.strip() in ('/start', '/help'):
         return (('أنا وكيل يحيى، وعندي متصفح حقيقي خاص بيا 🌐\n'
                 '• /open رابط = كنفتح الصفحة\n'
-                '• /click نص الزر = كنضغط\n'
+                '• /click رقم ولا نص الزر = كنضغط (⚡ بالرقم من لائحة العناصر)\n'
+                '• /elements = لائحة عناصر الصفحة القابلة للضغط بلا سكرين شوت\n'
                 '• /type النص = كنکتب في الخانة\n'
                 '• /submit ثم /confirm = كنرسل بعد تأكيدك\n'
                 '• /shot = سكرين شوت، /text = نص الصفحة، /close = نسد\n'
@@ -553,7 +603,7 @@ def handle(text, chat_id=0, user_id=None):
                 '• /search كلمة = كنقلب في الويب، ولا صيفط رابط ونجاوبك عليه\n'
                 '• /stop = توقيف فوري، /resume = رجوع، /log = سجل الإجراءات، /whoami = رقمك\n'
                 '• /models = النماذج المجانية المضبوطة وآخر واحد جاوب\n'
-                '• /phone = حالة الهاتف، /ptap x y، /pshot = سكرين شوت الهاتف 📱'), None)
+                '• /phone = حالة الهاتف، /ptree = عناصر شاشة الهاتف ⚡، /ptaptext النص = اضغط بالاسم، /ptap x y، /pshot 📱'), None)
     cmd = text.strip().lower()
     if cmd in ('/whoami', 'شكون أنا'):
         return (f'رقمك في تيليغرام: {user_id}\nحطو في Railway كمتغير OWNER_ID باش غير نتا تقدر تأمرني.', None)
@@ -591,9 +641,9 @@ def handle(text, chat_id=0, user_id=None):
     pc = phone_command(text, user_id)
     if pc is not None:
         return pc
-    if _guard['stopped'] and cmd.startswith(('/open','/click','/type','/submit','/confirm','/search','/browse')):
+    if _guard['stopped'] and cmd.startswith(('/open','/click','/type','/submit','/confirm','/search','/browse','/elements')):
         return ('الوكيل موقّف بأمر يحيى ⛔ صيفط /resume باش نرجع نخدم', None)
-    if cmd.startswith(('/open','/click','/type','/submit','/confirm','/shot','/text')):
+    if cmd.startswith(('/open','/click','/type','/submit','/confirm','/shot','/text','/elements')):
         refusal = check_action(user_id, 'browser', text.strip()[:80])
         if refusal:
             return (refusal, None)
@@ -669,7 +719,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PHONE_TOKEN = os.environ.get('PHONE_TOKEN', '').strip()
 ADMIN_TOKEN = os.environ.get('ADMIN_TOKEN', '').strip()
 ADMIN_QUEUE_FILE = os.environ.get('ADMIN_QUEUE_FILE', 'admin-commands.jsonl')
-PHONE_ACTIONS = {'tap', 'swipe', 'type', 'screenshot', 'open_app', 'back', 'home', 'recents'}
+PHONE_ACTIONS = {'tap', 'swipe', 'type', 'screenshot', 'open_app', 'back', 'home', 'recents', 'tree', 'tap_text'}
 SENSITIVE_ACTIONS = {'send_message', 'install_app', 'payment', 'delete', 'settings_change'}
 _phone = {'queue': [], 'results': {}, 'last_seen': 0, 'device': ''}  # queue: dicts id/action/params/sensitive/status/ts/source
 
@@ -786,7 +836,9 @@ class _PhoneHandler(BaseHTTPRequestHandler):
                 shot = d.get('screenshot_b64') or ''
                 try:
                     if shot:
-                        send_photo(OWNER_ID, cap, base64.b64decode(shot))
+                        send_photo(OWNER_ID, cap[:900], base64.b64decode(shot))
+                        if len(cap) > 900:  # element list etc.: full text too, photo is the proof
+                            tg('sendMessage', {'chat_id': OWNER_ID, 'text': cap[:4000]})
                     else:
                         tg('sendMessage', {'chat_id': OWNER_ID,
                                            'text': cap + '\n⚠️ بلا سكرين شوت دليل، ما نأكدش التنفيذ بعينيك.'})
@@ -807,7 +859,7 @@ def phone_command(text, user_id):
     """Owner-only /phone /ptap /pswipe /ptype /pshot /popen /pback /phome. None if not a phone command."""
     t = text.strip()
     low = t.lower()
-    if not low.startswith(('/phone', '/ptap', '/pswipe', '/ptype', '/pshot', '/popen', '/pback', '/phome')):
+    if not low.startswith(('/phone', '/ptaptext', '/ptree', '/ptap', '/pswipe', '/ptype', '/pshot', '/popen', '/pback', '/phome')):
         return None
     if not _is_owner(user_id):
         _log(user_id, 'phone', t[:80], 'blocked:not-owner')
@@ -815,13 +867,19 @@ def phone_command(text, user_id):
     parts = t.split(maxsplit=1)
     cmd, arg = parts[0].lower(), (parts[1] if len(parts) > 1 else '')
     if cmd == '/phone':
-        return (phone_status() + '\n• /ptap x y • /pswipe x1 y1 x2 y2 • /ptype النص • /pshot • /popen اسم الحزمة • /pback • /phome\n'
+        return (phone_status() + '\n• /ptree عناصر الشاشة ⚡ • /ptaptext النص اضغط بالاسم • /ptap x y • /pswipe x1 y1 x2 y2 • /ptype النص • /pshot • /popen اسم الحزمة • /pback • /phome\n'
                 'كل إجراء كيوصلك معاه سكرين شوت 📱 كدليل، والحساس كيطلب تأكيدك في الهاتف.', None)
     refusal = check_action(user_id, 'phone', t[:80])
     if refusal:
         return (refusal, None)
     try:
-        if cmd == '/ptap':
+        if cmd == '/ptree':
+            action, params = 'tree', {}
+        elif cmd == '/ptaptext':
+            if not arg.strip():
+                return ('عطيني نص العنصر: /ptaptext الإعدادات', None)
+            action, params = 'tap_text', {'text': arg.strip()}
+        elif cmd == '/ptap':
             x, y = arg.split(); action, params = 'tap', {'x': int(x), 'y': int(y)}
         elif cmd == '/pswipe':
             x1, y1, x2, y2 = arg.split()
@@ -837,7 +895,7 @@ def phone_command(text, user_id):
         else:
             action, params = 'home', {}
     except Exception:
-        return ('صيغة غلاطة. مثال: /ptap 540 1200 ولا /pswipe 540 1800 540 600', None)
+        return ('صيغة غلاطة. مثال: /ptree ولا /ptaptext الإعدادات ولا /ptap 540 1200', None)
     cid, err = queue_phone(action, params, source='telegram')
     if err:
         return (err, None)
@@ -849,14 +907,14 @@ def phone_command(text, user_id):
 
 def _set_commands():
     cmds = [('start', '🌐 البداية والمساعدة'), ('browser', '🌐 حالة المتصفح + سكرين شوت دليل'),
-            ('open', '🌐 افتح رابط في المتصفح'), ('click', '🌐 اضغط زر/رابط'),
+            ('open', '🌐 افتح رابط في المتصفح'), ('click', '🌐 اضغط برقم العنصر ولا بالنص'), ('elements', '⚡ عناصر الصفحة القابلة للضغط'),
             ('type', '🌐 اكتب في خانة'), ('submit', '🌐 أرسل النموذج (بتأكيد)'),
             ('confirm', '🌐 أكد الإجراء'), ('shot', '🌐 سكرين شوت الصفحة'),
             ('search', '🌐 قلب في الويب'), ('text', '🌐 نص الصفحة'),
             ('close', '🌐 سد المتصفح'), ('stop', '⛔ توقيف فوري'),
             ('resume', '✅ رجوع للخدمة'), ('log', 'سجل الإجراءات'),
             ('models', 'النماذج المجانية'), ('whoami', 'رقمك في تيليغرام'),
-            ('phone', '📱 حالة الهاتف'), ('ptap', '📱 اضغط في الهاتف x y'),
+            ('phone', '📱 حالة الهاتف'), ('ptree', '⚡ عناصر شاشة الهاتف'), ('ptaptext', '📱 اضغط عنصر الهاتف بالاسم'), ('ptap', '📱 اضغط في الهاتف x y'),
             ('pshot', '📱 سكرين شوت الهاتف'), ('ptype', '📱 اكتب في الهاتف')]
     try:
         tg('setMyCommands', {'commands': [{'command': c, 'description': d} for c, d in cmds]})

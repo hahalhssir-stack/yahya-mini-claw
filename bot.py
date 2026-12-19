@@ -15,4 +15,4 @@ while True:
     ans=out['candidates'][0]['content']['parts'][0]['text']
    except Exception:ans='وقع مشكل مؤقت، عاود بعد شوية'
    tg('sendMessage',{'chat_id':c,'text':ans[:4000]})
- except Exception as e:print(type(e).__name__,flush=True);time.sleep(5)
+ except Exception as e:print(type(e).__name__,getattr(e,'code',''),flush=True);time.sleep(5)

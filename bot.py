@@ -1,5 +1,5 @@
 import os,json,time,urllib.request
-TG=os.environ['TELEGRAM_TOKEN'];GK=os.environ['GEMINI_API_KEY']
+TG=os.environ['TELEGRAM_TOKEN'].strip().removeprefix('bot');GK=os.environ['GEMINI_API_KEY']
 def post(url,data,headers=None):
  req=urllib.request.Request(url,data=json.dumps(data).encode(),headers={'Content-Type':'application/json',**(headers or {})})
  with urllib.request.urlopen(req,timeout=60) as r:return json.load(r)
